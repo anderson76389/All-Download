@@ -34,7 +34,7 @@ REMOTE_BLOCKERS = (
     "this video is not available", "no video formats found",
     "requested format is not available", "unsupported url",
     "this clip is not available", "unable to download webpage",
-    "failed to download m3u8", "geo-restricted", "not found",
+    "failed to download m3u8", "geo-restricted",
     "requires authentication", "this video is unavailable",
     "this video is no longer available",
     "this video is only available", "unable to extract",
@@ -170,7 +170,8 @@ def main() -> int:
                     if case == "twitch_clip" and 1080 in heights:
                         record["expected_native_height"] = 1080
                         if video["height"] != 1080:
-                            record["quality_warning"] = (
+                            record["download"] = "ERROR"
+                            record["download_reason"] = (
                                 f"1080p source listed but exported height={video['height']}"
                             )
                 if download_error:
@@ -193,7 +194,7 @@ def main() -> int:
             "| Media | Metadata | Playable downloaded file | Detail |\n"
             "|---|---|---|---|\n")
     for row in results:
-        detail = row.get("exported") or row.get("download_reason") or row.get("metadata_reason") or ""
+        detail = row.get("download_reason") or row.get("exported") or row.get("metadata_reason") or ""
         detail = str(detail).replace("|", "/").replace("\n", " ")[:160]
         text += f"| {row['case']} | {row['metadata']} | {row['download']} | {detail} |\n"
     text += ("\n**A blocked test is INCONCLUSIVE, not a successful download.** "
@@ -209,7 +210,7 @@ def main() -> int:
     if not passed:
         print("::warning::No YouTube/Twitch video successfully downloaded on this runner.", flush=True)
     # Diagnostic CI reports external failures accurately but never treats them as media PASS.
-    return 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

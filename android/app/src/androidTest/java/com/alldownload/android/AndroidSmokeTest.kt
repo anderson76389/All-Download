@@ -80,6 +80,13 @@ class AndroidSmokeTest {
         }
     }
 
+    @Test fun sharedLinksPreserveParenthesesAndIpv6Hosts() {
+        val link = "https://example.org/watch?id=track(live)"
+        val ipv6 = "http://[::1]"
+        val wrapped = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "Voir ($link), puis [$ipv6].")
+        assertEquals(listOf(link, ipv6), SharedVideoLinks.extractAll(wrapped))
+    }
+
     @Test fun sharesheetRecognizesVideoLinksAndRejectsLocalFiles() {
         val url = "https://www.youtube.com/watch?v=abc123"
         for (mime in listOf("text/plain", "video/mp4")) {

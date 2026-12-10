@@ -12,6 +12,10 @@ spec.loader.exec_module(probe)
 
 
 class PublicMediaProbeTests(unittest.TestCase):
+    def test_missing_local_tool_is_an_error(self):
+        self.assertEqual("ERROR", probe.classify("ERROR: ffprobe not found"))
+        self.assertEqual("BLOCKED", probe.classify("HTTP Error 404: Not Found"))
+
     def test_long_metadata_survives_subprocess_capture(self):
         code = "import json; print(json.dumps({'id': 'video', 'title': 'x' * 20000}))"
         status, output, _ = probe.run([sys.executable, "-c", code], 10)

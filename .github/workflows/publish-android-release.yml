@@ -147,7 +147,7 @@ jobs:
           cat > android-release-notes.md <<'EOF'
           ## All-Download Android {{VERSION}} — édition stable
 
-          Le bouton Coller accepte un lien entouré de texte. Le partage multiple ajoute les liens à la file dans leur ordre de réception. Sur les téléphones étroits et en gros caractères, les raccourcis se répartissent sur davantage de lignes.
+          Les liens partagés ou collés conservent les parenthèses du média et les crochets des adresses IPv6. Le partage multiple ajoute les liens à la file dans leur ordre de réception. Sur les téléphones étroits et en gros caractères, les raccourcis se répartissent sur davantage de lignes.
 
           Le téléchargement de secours Twitch conserve la variante native sélectionnée. Les fragments temporaires et les résultats d’une ancienne tentative de secours sont exclus de l’export.
 
