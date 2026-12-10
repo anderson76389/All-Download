@@ -543,7 +543,7 @@ class DownloaderAPI:
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
             return {"success": False, "error": str(error)[:400]}
 
-    def _command(self, item, workspace: Path) -> list[str]:
+    def _command(self, item, workspace: Path, *, resolved_variant=None) -> list[str]:
         url = str(item.get("url", "")).strip()
         if not valid_url(url):
             raise ValueError("URL invalide.")
@@ -576,8 +576,11 @@ class DownloaderAPI:
             cmd += ["-f", "bestvideo+bestaudio/best", "--recode-video", "gif"]
         else:
             is_twitch = is_twitch_vod_url(url)
-            cmd += ["--format", video_format(quality, is_twitch,
-                is_instagram_url(url))]
+            # The resolver has already chosen the native Twitch rendition.
+            # A single HLS media playlist often has no height in yt-dlp.
+            selector = "best" if resolved_variant else video_format(
+                quality, is_twitch, is_instagram_url(url))
+            cmd += ["--format", selector]
             container = "mkv" if settings.get("video_format") == "MKV" else "mp4"
             if not settings.get("video_origin_stream"):
                 cmd += ["--merge-output-format", container]
@@ -606,7 +609,7 @@ class DownloaderAPI:
                     cmd += ["--sponsorblock-mark", "all"]
                 if settings.get("exact_cut"):
                     cmd.append("--force-keyframes-at-cuts")
-        return cmd + [normalized_instagram_url(url)]
+        return cmd + [resolved_variant or normalized_instagram_url(url)]
 
     def _terminate(self):
         proc = self._current
@@ -706,8 +709,7 @@ class DownloaderAPI:
                             source_height_probe=lambda source: probe_native_height(
                                 self._tool("ffprobe"), source))
                         if not self._cancel:
-                            fallback = self._command(item, workspace)
-                            fallback[-1] = manifest
+                            fallback = self._command(item, workspace, resolved_variant=manifest)
                             vod_id = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
                             fallback[fallback.index("-o") + 1] = f"Twitch_{vod_id}.%(ext)s"
                             exit_code, reason = self._run_transfer(fallback, index, total)

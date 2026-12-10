@@ -46,12 +46,16 @@ class LinuxBackendTests(unittest.TestCase):
         url = "https://www.twitch.tv/videos/2919531847"
         manifest = "https://public.cloudfront.net/source/chunked/index-dvr.m3u8"
         self.api._js = mock.Mock()
-        with mock.patch.object(self.api, "_command", side_effect=lambda *_: ["yt-dlp", "-o", "out.mp4", url]), \
+        with mock.patch.object(self.api, "_tool", side_effect=lambda name, **_: "/bin/" + name), \
              mock.patch.object(self.api, "_run_transfer", side_effect=[(1, "403"), (0, "")]) as transfer, \
              mock.patch("twitch_hls.resolve_hls", return_value=(manifest, "source", 10, 1)):
             self.api._worker([{"url": url, "mode": "Vidéo"}])
         self.assertEqual(transfer.call_count, 2)
-        self.assertEqual(transfer.call_args.args[0][-1], manifest)
+        primary = transfer.call_args_list[0].args[0]
+        fallback = transfer.call_args.args[0]
+        self.assertIn("height=1080", primary[primary.index("--format") + 1])
+        self.assertEqual(fallback[fallback.index("--format") + 1], "best")
+        self.assertEqual(fallback[-1], manifest)
         self.api._js.assert_any_call("markDownloadSuccess", url)
         self.assertFalse(self.api._running)
 

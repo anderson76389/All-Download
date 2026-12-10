@@ -48,7 +48,16 @@ internal object SharedVideoLinks {
     }
 
     fun linksInText(sample: CharSequence): Sequence<String> =
-        urlPattern.findAll(sample.take(16384)).map { candidate ->
-            candidate.value.trimEnd('.', ',', ';', '!', ')', ']', '}', '»')
+        urlPattern.findAll(sample.take(16384)).map { match ->
+            val raw = match.value
+            var extraParens = raw.count { it == ')' } - raw.count { it == '(' }
+            var extraBrackets = raw.count { it == ']' } - raw.count { it == '[' }
+            raw.trimEnd { ch ->
+                when (ch) {
+                    ')' -> extraParens-- > 0
+                    ']' -> extraBrackets-- > 0
+                    else -> ch in ".,;!}»"
+                }
+            }
         }.filter(DownloadRules::isValidVideoUrl)
 }
