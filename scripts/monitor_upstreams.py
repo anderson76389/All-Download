@@ -10,14 +10,51 @@ UPSTREAMS = (
     ("yt-dlp", "yt-dlp/yt-dlp"),
     ("FFmpeg-Builds", "yt-dlp/FFmpeg-Builds"),
     ("TwitchDownloader", "lay295/TwitchDownloader"),
+    ("Deno", "denoland/deno"),
 )
 MAX_RESPONSE = 2_000_000
 VERSION = re.compile(r"^[A-Za-z0-9._+/-]{1,100}$")
 
+REQUIRED_FILES = {
+    "yt-dlp/yt-dlp": ("yt-dlp.exe", "yt-dlp_linux"),
+    "yt-dlp/FFmpeg-Builds": ("ffmpeg-master-latest-win64-gpl.zip",
+                             "ffmpeg-master-latest-linux64-gpl.tar.xz"),
+    "denoland/deno": ("deno-x86_64-pc-windows-msvc.zip",),
+}
+
+
+def check_assets(slug: str, assets: list) -> None:
+    if not isinstance(assets, list):
+        raise ValueError("Liste de fichiers invalide.")
+    names = set()
+    for asset in assets:
+        if not isinstance(asset, dict) or asset.get("state") != "uploaded":
+            continue
+        name = asset.get("name")
+        size = asset.get("size")
+        if not isinstance(name, str) or type(size) is not int or size <= 0:
+            continue
+        if slug == "denoland/deno":
+            digest = asset.get("digest")
+            if not isinstance(digest, str) or not re.fullmatch(r"sha256:[a-fA-F0-9]{64}", digest):
+                continue
+        names.add(name)
+    if slug == "lay295/TwitchDownloader":
+        if not any(re.fullmatch(r"TwitchDownloaderCLI-.+-Windows-x64\.zip", name)
+                   for name in names):
+            raise ValueError("Archive TwitchDownloaderCLI Windows x64 indisponible.")
+        return
+    missing = [name for name in REQUIRED_FILES[slug] if name not in names]
+    if missing:
+        raise ValueError("Fichiers absents ou incomplets : " + ", ".join(missing))
+
+
 def fetch_latest(slug: str) -> dict:
     if slug not in {item[1] for item in UPSTREAMS}:
         raise ValueError("Upstream not explicitly allowed.")
-    request = Request("https://api.github.com/repos/" + slug + "/releases/latest",
+    # Both desktop editions use the fixed FFmpeg tag in their download URLs.
+    endpoint = "tags/latest" if slug == "yt-dlp/FFmpeg-Builds" else "latest"
+    request = Request("https://api.github.com/repos/" + slug + "/releases/" + endpoint,
                       headers={"User-Agent": "All-Download-maintenance-check",
                                "Accept": "application/vnd.github+json"})
     with urlopen(request, timeout=9) as response:
@@ -25,6 +62,8 @@ def fetch_latest(slug: str) -> dict:
     if len(raw) > MAX_RESPONSE:
         raise ValueError("Upstream response oversized.")
     obj = json.loads(raw)
+    if not isinstance(obj, dict):
+        raise ValueError("Réponse GitHub invalide.")
     tag = obj.get("tag_name", "")
     page = obj.get("html_url", "")
     if not isinstance(tag, str) or not VERSION.fullmatch(tag):
@@ -32,6 +71,7 @@ def fetch_latest(slug: str) -> dict:
     if not isinstance(page, str) or not page.startswith(
             "https://github.com/" + slug + "/releases/tag/"):
         raise ValueError("Unexpected upstream release URL.")
+    check_assets(slug, obj.get("assets"))
     return {"tag": tag, "url": page}
 
 def main() -> int:
@@ -47,7 +87,7 @@ def main() -> int:
             print(name + ": " + release["tag"] + " -> " + release["url"])
         except (OSError, TimeoutError, ValueError, TypeError, KeyError) as error:
             failures.append(name)
-            lines.append("| " + name + " | indisponible |")
+            lines.append("| " + name + " | " + str(error)[:180].replace("|", "/") + " |")
             print("::warning::" + name + " : " + str(error)[:180])
     lines.extend(["", "Lecture seule : aucune mise à jour automatique, aucun téléchargement "
                   "de média, aucun test de compatibilité prétendu réussi."])

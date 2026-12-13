@@ -1,5 +1,18 @@
 # All-Download — plan de durabilité et de récupération
 
+## Suivi hebdomadaire
+
+Chaque lundi à 07 h 17 UTC, le [contrôle des dépendances](https://github.com/anderson76389/All-Download/actions/workflows/monitor-upstreams.yml)
+vérifie dans les métadonnées GitHub que les fichiers attendus de yt-dlp, FFmpeg,
+TwitchDownloader et Deno sont publiés et non vides. Il vérifie aussi la présence
+de l’empreinte SHA-256 de Deno. En cas d’échec, le résumé indique la source
+à examiner. Ce contrôle en lecture seule laisse les versions installées intactes.
+
+Pour vérifier un incident de téléchargement, lancer les
+[essais YouTube et Twitch](https://github.com/anderson76389/All-Download/actions/workflows/test-youtube-twitch-all-platforms.yml)
+et consulter le résultat par lien. Un accès bloqué reste non concluant.
+Reproduire le défaut sur la plateforme concernée avant de publier un correctif.
+
 ## Sauvegarde à conserver en dehors de GitHub
 
 Garder deux copies indépendantes (disque débranché et stockage chiffré) du code
