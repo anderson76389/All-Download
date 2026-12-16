@@ -15,8 +15,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Vérifier les fichiers requis de yt-dlp, FFmpeg, TwitchDownloader et Deno
+        env:
+          UPSTREAM_GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/monitor_upstreams.py
