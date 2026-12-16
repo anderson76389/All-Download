@@ -57,6 +57,10 @@ def fetch_latest(slug: str) -> dict:
     request = Request("https://api.github.com/repos/" + slug + "/releases/" + endpoint,
                       headers={"User-Agent": "All-Download-maintenance-check",
                                "Accept": "application/vnd.github+json"})
+    # Limit authentication to the initial request to the allowlisted GitHub API.
+    token = os.environ.get("UPSTREAM_GITHUB_TOKEN")
+    if token:
+        request.add_unredirected_header("Authorization", "Bearer " + token)
     with urlopen(request, timeout=9) as response:
         raw = response.read(MAX_RESPONSE + 1)
     if len(raw) > MAX_RESPONSE:

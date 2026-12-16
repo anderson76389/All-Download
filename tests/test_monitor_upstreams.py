@@ -28,6 +28,21 @@ class UpstreamMonitorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetch_latest("attacker/repo")
 
+    def test_auth_is_optional_and_not_forwarded_on_redirect(self):
+        from urllib.request import HTTPRedirectHandler
+        for token in ("", "test-token"):
+            with self.subTest(authenticated=bool(token)), mock.patch.dict(
+                    "os.environ", {"UPSTREAM_GITHUB_TOKEN": token}), mock.patch(
+                    "scripts.monitor_upstreams.urlopen", side_effect=TimeoutError) as call:
+                with self.assertRaises(TimeoutError):
+                    fetch_latest("denoland/deno")
+                call.assert_called_once()
+                req = call.call_args.args[0]
+                self.assertEqual(req.get_header("Authorization"), "Bearer " + token if token else None)
+                redirected = HTTPRedirectHandler().redirect_request(
+                    req, None, 302, "Found", {}, "https://example.invalid/elsewhere")
+                self.assertFalse(redirected.has_header("Authorization"))
+
     def test_missing_empty_or_unfinished_download_fails(self):
         windows = {"name": "yt-dlp.exe", "size": 100, "state": "uploaded"}
         linux = dict(windows, name="yt-dlp_linux")
