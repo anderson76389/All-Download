@@ -105,5 +105,47 @@ class PublishedReleaseAuditRegressionTests(unittest.TestCase):
             audit.verify_checksum(archive)
 
 
+class PublicationPolicyTests(unittest.TestCase):
+    def workflow(self, name):
+        return (ROOT / ".github" / "workflows" / (name + ".yml")).read_text("utf-8")
+
+    def test_builds_are_read_only_and_publication_requires_audit(self):
+        for workflow, platform in (("build-windows", "windows"), ("build-linux", "linux"),
+                                   ("publish-android-release", "android")):
+            with self.subTest(platform=platform):
+                source = self.workflow(workflow)
+                build, publish = source.split("\n  publish-" + platform + ":\n")
+                self.assertIn("\npermissions:\n  contents: read", build)
+                self.assertNotIn("contents: write", build)
+                self.assertNotIn("gh release create", build)
+                self.assertIn("contents: write", publish)
+                self.assertIn("needs:", publish)
+                check = "audit_release_assets.py " + platform + " "
+                self.assertLess(publish.index(check), publish.index("gh release create"))
+                for line in source.splitlines():
+                    if "uses: " in line:
+                        self.assertRegex(line, r"uses: [\w./-]+@[0-9a-f]{40}(?: |$)")
+                self.assertEqual(source.count("uses: actions/checkout@"),
+                                 source.count("persist-credentials: false"))
+
+    def test_android_signing_is_separate_from_gradle_and_publication(self):
+        source = self.workflow("publish-android-release")
+        build, rest = source.split("\n  sign-android:\n")
+        signing, publish = rest.split("\n  publish-android:\n")
+        self.assertIn("permissions: {}", signing)
+        self.assertNotIn("actions/checkout", signing)
+        self.assertNotIn("gradle", signing)
+        self.assertIn("secrets.ANDROID_KEYSTORE_BASE64", signing)
+        self.assertNotIn("secrets.ANDROID_", build + publish)
+        self.assertIn("needs: [release-android, sign-android]", publish)
+
+    def test_linux_checks_both_downloads_before_unpacking(self):
+        source = self.workflow("build-linux")
+        before_extract = source.split('tar -xf "$RUNNER_TEMP/ffmpeg.tar.xz"')[0]
+        self.assertIn("sha256sum --check -", before_extract)
+        self.assertIn("fetch_verified yt-dlp latest yt-dlp_linux", before_extract)
+        self.assertIn("fetch_verified FFmpeg-Builds tags/latest", before_extract)
+
+
 if __name__ == "__main__":
     unittest.main()
