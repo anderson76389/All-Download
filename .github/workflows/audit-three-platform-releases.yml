@@ -26,7 +26,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: all-download-release-audit-${{ github.ref }}
+  # Concurrent Windows, Linux and Android builds must not cancel each other's audit.
+  group: all-download-release-audit-${{ github.ref }}-${{ github.event.workflow_run.id || github.event_name }}
   cancel-in-progress: true
 
 jobs:

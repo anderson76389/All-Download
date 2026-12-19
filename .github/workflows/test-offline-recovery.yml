@@ -24,10 +24,24 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: python -m py_compile scripts/offline_backup.py tests/test_offline_backup.py
       - run: python -m unittest discover -s tests -p test_offline_backup.py -v
+      - name: Restore this repository offline and compare Git history
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/Sauvegarde du dépôt.zip"
+          restored="$RUNNER_TEMP/restored"
+          python scripts/offline_backup.py create --repository . --output "$archive"
+          python scripts/offline_backup.py restore "$archive" --destination "$restored"
+          git -C "$restored" fsck --full
+          diff -u <(git show-ref --head) <(git -C "$restored" show-ref --head)
+          git -C "$restored" diff --exit-code HEAD --
       - run: python -m unittest discover -s tests -p test_release_asset_integrity.py -v
       - run: python -m unittest discover -s tests -p test_monitor_upstreams.py -v

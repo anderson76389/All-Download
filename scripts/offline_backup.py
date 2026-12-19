@@ -15,9 +15,13 @@ BUNDLE = "sources/all-download.bundle"
 MANIFEST = "manifest.json"
 CATEGORIES = frozenset(("Donnees", "AUTRES", "AUDIOS", "VIDÉOS", "GIFS",
                         "CHAÎNES", "PLAYLIST", "TWITCH"))
-UNNEEDED = frozenset(("cache", "temporaires", "webview", "__pycache__"))
+UNNEEDED = frozenset(("cache", "temporaires", "__pycache__", "webview",
+                      "webview-recuperation", "webview-classique",
+                      "webview-classique-recuperation"))
 KEY_SUFFIXES = (".p12", ".pfx", ".jks", ".keystore", ".pem", ".key")
 CHUNK = 1024 * 1024
+MAX_FILES = 100_000
+MAX_MANIFEST = 64 * 1024 * 1024
 
 class BackupError(ValueError):
     pass
@@ -36,12 +40,17 @@ def digest_zip_member(archive: zipfile.ZipFile, member: str) -> str:
             h.update(chunk)
     return h.hexdigest()
 
-def git(repo: Path, *args: str) -> None:
+def git(repo: Path, *args: str) -> bytes:
     p = subprocess.run(("git", "-C", str(repo), *args),
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        check=False, timeout=120)
     if p.returncode:
         raise BackupError("Git : " + p.stderr.decode("utf-8", "replace")[-600:])
+    return p.stdout.strip()
+
+def fail_walk(error: OSError) -> None:
+    # os.walk silently skips unreadable directories by default.
+    raise error
 
 def portable_files(root: Path):
     if not root.is_dir() or root.is_symlink():
@@ -54,7 +63,7 @@ def portable_files(root: Path):
             raise BackupError("Dossier symbolique non autorisé : " + top)
         if not folder.is_dir():
             continue
-        for base, directories, names in os.walk(folder, followlinks=False):
+        for base, directories, names in os.walk(folder, followlinks=False, onerror=fail_walk):
             current = Path(base)
             for name in list(directories):
                 child = current / name
@@ -72,11 +81,32 @@ def portable_files(root: Path):
                     continue
                 yield file, "user-data/" + rel.as_posix()
 
+def add_file(archive: zipfile.ZipFile, source: Path, name: str) -> dict:
+    """Hash the exact bytes being archived, including large media, in one pass."""
+    if not _safe_name(name):
+        raise BackupError("Nom de fichier incompatible avec la restauration : " + name)
+    digest = hashlib.sha256()
+    size = 0
+    with source.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        info = zipfile.ZipInfo.from_file(source, name, strict_timestamps=False)
+        info.compress_type = zipfile.ZIP_DEFLATED
+        with archive.open(info, "w") as target:
+            for chunk in iter(lambda: stream.read(CHUNK), b""):
+                target.write(chunk)
+                digest.update(chunk)
+                size += len(chunk)
+        after = os.fstat(stream.fileno())
+    if size != before.st_size or before.st_mtime_ns != after.st_mtime_ns or size != after.st_size:
+        raise BackupError("Fichier modifié pendant la sauvegarde : " + name)
+    return {"path": name, "size": size, "sha256": digest.hexdigest()}
+
 def make_backup(repo: Path, output: Path, data_root: Path | None = None,
                 allow_sensitive: bool = False) -> None:
     repo = repo.resolve()
-    output = output.absolute()
-    if output.exists() or Path(str(output) + ".sha256").exists():
+    output = output.parent.resolve() / output.name
+    sidecar = Path(str(output) + ".sha256")
+    if any(p.exists() or p.is_symlink() for p in (output, sidecar)):
         raise BackupError("Cette sauvegarde existe déjà : aucun écrasement autorisé.")
     if data_root is not None and not allow_sensitive:
         raise BackupError("Les données peuvent contenir des cookies : ajoutez --accept-unencrypted.")
@@ -84,8 +114,13 @@ def make_backup(repo: Path, output: Path, data_root: Path | None = None,
         raise BackupError("Cloner le dépôt avec Git : archive ZIP GitHub insuffisante.")
     if output.is_relative_to(repo):
         raise BackupError("Placer la sauvegarde hors du dépôt Git.")
+    if data_root is not None and any(output.is_relative_to((data_root / top).resolve())
+                                     for top in CATEGORIES):
+        raise BackupError("Placer la sauvegarde hors des dossiers à sauvegarder.")
     output.parent.mkdir(parents=True, exist_ok=True)
     git(repo, "rev-parse", "--verify", "HEAD")
+    if git(repo, "rev-parse", "--is-shallow-repository") == b"true":
+        raise BackupError("Historique Git incomplet. Exécuter git fetch --unshallow --tags.")
     with tempfile.TemporaryDirectory(prefix="all-download-backup-", dir=output.parent) as scratch:
         scratch = Path(scratch)
         bundle = scratch / "sources.bundle"
@@ -93,23 +128,39 @@ def make_backup(repo: Path, output: Path, data_root: Path | None = None,
         members = [(bundle, BUNDLE)]
         if data_root is not None:
             members.extend(portable_files(data_root))
+        if len(members) > MAX_FILES:
+            raise BackupError("Trop de fichiers pour une seule sauvegarde.")
         manifest = {"format": 1, "product": "All-Download", "encrypted": False, "files": []}
         candidate = scratch / "backup.zip"
         with zipfile.ZipFile(candidate, "w", compression=zipfile.ZIP_DEFLATED,
                              compresslevel=4, allowZip64=True) as archive:
             for source, name in members:
-                archive.write(source, name)
-                manifest["files"].append({"path": name, "size": source.stat().st_size,
-                                          "sha256": digest_file(source)})
-            archive.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, sort_keys=True))
+                manifest["files"].append(add_file(archive, source, name))
+            payload = json.dumps(manifest, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            if len(payload) > MAX_MANIFEST:
+                raise BackupError("Manifeste trop volumineux.")
+            archive.writestr(MANIFEST, payload)
         checksum = digest_file(candidate)
-        os.replace(candidate, output)
-        Path(str(output) + ".sha256").write_text(
-            checksum + "  " + output.name + "\n", encoding="ascii")
+        # Reserve both names exclusively, even if another backup finished meanwhile.
+        with output.open("xb"):
+            pass
+        try:
+            stream = sidecar.open("x", encoding="utf-8")
+            try:
+                with stream:
+                    stream.write(checksum + "  " + output.name + "\n")
+                os.replace(candidate, output)
+            except BaseException:
+                sidecar.unlink(missing_ok=True)
+                raise
+        except BaseException:
+            output.unlink(missing_ok=True)
+            raise
 
 def _safe_name(name: str) -> bool:
     p = PurePosixPath(name)
-    return (not name.startswith("/") and "\\" not in name and
+    return (p.as_posix() == name and not name.startswith("/") and "\\" not in name and
+            ":" not in name and "\x00" not in name and
             all(part not in ("", ".", "..") for part in p.parts) and
             (name == BUNDLE or
              (len(p.parts) >= 3 and p.parts[0] == "user-data" and
@@ -118,30 +169,32 @@ def _safe_name(name: str) -> bool:
 def verify_backup(backup: Path) -> dict:
     sidecar = Path(str(backup) + ".sha256")
     if sidecar.is_file():
-        expected = sidecar.read_text("ascii").split()
-        if len(expected) != 2 or expected[1] != backup.name or expected[0] != digest_file(backup):
+        expected = sidecar.read_text("utf-8").removesuffix("\n")
+        if expected != digest_file(backup) + "  " + backup.name:
             raise BackupError("Empreinte SHA-256 de l'archive incorrecte.")
     with zipfile.ZipFile(backup) as archive:
         entries = archive.infolist()
         names = [item.filename for item in entries]
         if names.count(MANIFEST) != 1 or len(names) != len(set(names)):
             raise BackupError("Manifeste absent ou noms dupliqués.")
-        if archive.getinfo(MANIFEST).file_size > 2_000_000:
+        if archive.getinfo(MANIFEST).file_size > MAX_MANIFEST:
             raise BackupError("Manifeste trop volumineux.")
         manifest = json.loads(archive.read(MANIFEST))
-        if manifest.get("format") != 1 or manifest.get("product") != "All-Download":
+        if (not isinstance(manifest, dict) or manifest.get("format") != 1 or
+                manifest.get("product") != "All-Download"):
             raise BackupError("Format de sauvegarde inconnu.")
         records = manifest.get("files")
-        if not isinstance(records, list) or len(records) > 100_000:
+        if not isinstance(records, list) or len(records) > MAX_FILES or not all(
+                isinstance(r, dict) and isinstance(r.get("path"), str) for r in records):
             raise BackupError("Liste de fichiers invalide.")
-        expected_names = {record.get("path") for record in records if isinstance(record, dict)}
+        expected_names = {record["path"] for record in records}
         if not expected_names or BUNDLE not in expected_names or len(expected_names) != len(records):
             raise BackupError("Fichiers du bundle manquants ou dupliqués.")
         if set(names) != expected_names | {MANIFEST}:
             raise BackupError("Fichier inattendu dans l'archive.")
         for record in records:
             name = record["path"]
-            if not isinstance(name, str) or not _safe_name(name):
+            if not _safe_name(name):
                 raise BackupError("Chemin d'archive dangereux.")
             info = archive.getinfo(name)
             if info.is_dir() or ((info.external_attr >> 16) & 0o170000) == 0o120000:
@@ -155,27 +208,37 @@ def verify_backup(backup: Path) -> dict:
 def restore_backup(backup: Path, destination: Path) -> None:
     verify_backup(backup)
     destination = destination.absolute()
-    if destination.exists():
+    if destination.exists() or destination.is_symlink():
         raise BackupError("Destination déjà présente : récupération sans écrasement uniquement.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="all-download-restore-", dir=destination.parent) as temp:
         bundle = Path(temp) / "source.bundle"
+        staged = Path(temp).resolve() / "restored"
         with zipfile.ZipFile(backup) as archive:
             with archive.open(BUNDLE) as source, bundle.open("wb") as output:
                 shutil.copyfileobj(source, output, length=CHUNK)
-            p = subprocess.run(("git", "clone", "--quiet", str(bundle), str(destination)),
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               timeout=120, check=False)
-            if p.returncode:
-                raise BackupError("Restauration Git impossible : " +
-                                  p.stderr.decode("utf-8", "replace")[-500:])
+            # A regular clone would skip remote-only refs and point origin at
+            # the temporary bundle. Keep every bundled ref and work offline.
+            staged.mkdir()
+            git(staged, "clone", "--mirror", "--quiet", str(bundle), ".git")
+            git(staged, "config", "core.bare", "false")
+            git(staged, "config", "--remove-section", "remote.origin")
+            git(staged, "read-tree", "--reset", "-u", "HEAD")
             for item in archive.namelist():
                 if not item.startswith("user-data/"):
                     continue
-                target = destination / item.removeprefix("user-data/")
+                target = staged / item.removeprefix("user-data/")
+                if target.parent.resolve() != target.parent:
+                    raise BackupError("Dossier de restauration redirigé : " + item)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(item) as source, target.open("xb") as output:
                     shutil.copyfileobj(source, output, length=CHUNK)
+                if (item.startswith("user-data/Donnees/bin/") and
+                        (archive.getinfo(item).external_attr >> 16) & 0o100):
+                    target.chmod(target.stat().st_mode | 0o100)
+        if destination.exists() or destination.is_symlink():
+            raise BackupError("Destination déjà présente.")
+        staged.rename(destination)
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)

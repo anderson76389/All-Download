@@ -24,13 +24,16 @@ des Releases ; les anciens dépôts, runners et dépendances peuvent disparaîtr
 Ne pas la publier, l'envoyer sur GitHub ou la partager si elle contient des
 paramètres personnels, des cookies ou des médias privés.
 
-Créer une sauvegarde de tout l'historique réellement présent en local :
+Fermer l’application avant la copie. Utiliser un clone Git complet avec Python
+3.12. Pour un clone superficiel, exécuter d’abord `git fetch --unshallow --tags`.
+Créer la sauvegarde en dehors du dépôt et des dossiers à copier.
 
     git fetch --all --tags
     python scripts/offline_backup.py create --repository . --output ../all-download-source.zip
     python scripts/offline_backup.py verify ../all-download-source.zip
 
-Le fichier .sha256 adjacent permet de détecter les altérations. Le Git bundle
+Garder le fichier .sha256 à côté du ZIP sans renommer les fichiers. Les espaces
+et accents sont acceptés. Le Git bundle
 contient les références Git locales réellement récupérées, pas les branches
 distantes qui n'ont jamais été fetch. Il faudra toujours sauvegarder séparément
 les archives binaires publiées si les outils de compilation deviennent introuvables.
@@ -40,7 +43,9 @@ dossiers médias et Donnees/config.json (ainsi que les éventuels cookies) :
 
     python scripts/offline_backup.py create --repository . --output ../all-download-prive.zip --data-root "D:/All-Download" --accept-unencrypted
 
-Le script exclut les caches, espaces temporaires et les extensions de clés
+Les dossiers de téléchargement personnalisés situés ailleurs doivent être
+copiés séparément. Le script exclut les profils WebView2, les caches, les
+espaces temporaires et les extensions de clés
 cryptographiques courantes. Les clés de signature Android (.p12), alias,
 mots de passe GitHub Actions et secrets doivent être sauvegardés **séparément
 dans un coffre chiffré**, avec une procédure documentée pour leur restauration.
@@ -51,9 +56,23 @@ remplacement destructeur de fichiers :
     python scripts/offline_backup.py verify ../all-download-prive.zip
     python scripts/offline_backup.py restore ../all-download-prive.zip --destination ../All-Download-Restaure
 
-Faire un essai de restauration complet sur une autre machine au moins une fois.
-Le script clone les sources localement depuis le Git bundle et restaure les
-données privées exportées ; il n'installe pas les logiciels sur ton appareil.
+Le script prépare la copie dans un dossier temporaire puis la rend disponible
+une fois la restauration terminée. Il conserve les références Git du bundle
+sans connecter le dépôt restauré à un serveur. Il restaure aussi les données
+exportées et les droits d’exécution des outils Linux de `Donnees/bin/`.
+
+Le [test de restauration](https://github.com/anderson76389/All-Download/actions/workflows/test-offline-recovery.yml)
+compare les références du dépôt et de sa copie puis contrôle les objets Git.
+Faire également un essai sur une autre machine avec ses propres données.
+La restauration n’installe pas le logiciel.
+
+## Contrôle des versions publiées
+
+L’[audit des téléchargements](https://github.com/anderson76389/All-Download/actions/workflows/audit-three-platform-releases.yml)
+vérifie les empreintes des fichiers publiés pour les trois plateformes. Pour
+Linux, il compare aussi le contenu de chaque fichier, les permissions et les
+liens des archives `.tar.gz` et `.tar.xz`. Il contrôle la présence de l’application,
+de yt-dlp, de FFmpeg, de ffprobe et de Deno avec le droit d’exécution.
 
 ## Vérifications avant mise à jour (3 versions)
 
