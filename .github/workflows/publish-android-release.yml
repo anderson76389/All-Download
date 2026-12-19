@@ -8,11 +8,10 @@ on:
       - "android/app/src/androidTest/**"
       - "android/app/src/test/**"
       - "android/app/build.gradle.kts"
-      - ".github/workflows/publish-android-release.yml"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 concurrency:
@@ -21,15 +20,21 @@ concurrency:
 
 jobs:
   release-android:
-    name: Verify, package and publish Android APK
+    name: Verify and build Android APK
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/android-app'
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+      source: ${{ steps.validate.outputs.source }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - name: Checkout Android release source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Exiger compilation, tests téléphone/tablette, vidéos et réseaux sociaux
+        id: validate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -42,16 +47,16 @@ jobs:
             echo "Nom de version Android invalide : $VERSION"
             exit 1
           fi
-          echo "ANDROID_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Release Android ciblée : android-v$VERSION"
           validated=0
           for attempt in $(seq 1 100); do
-            LATEST="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/${{ github.ref_name }}" --jq '.object.sha')"
+            LATEST="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq '.object.sha')"
             if [ "$LATEST" != "$GITHUB_SHA" ]; then
               echo "Code Android modifié depuis le début des tests : ancienne publication annulée."
               exit 1
             fi
-            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100")"
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$TESTED_SHA&per_page=100")"
             validated=0
             for name in "Build and test Android" "Android public video download checks" "Android social media video checks"; do
               state="$(printf '%s' "$runs" | jq -r --arg name "$name" --arg sha "$TESTED_SHA" \
@@ -65,7 +70,7 @@ jobs:
             done
             if [ "$validated" = "3" ]; then
               echo "Toutes les suites Android vérifiées pour $TESTED_SHA"
-              echo "ANDROID_VERIFIED_SHA=$TESTED_SHA" >> "$GITHUB_ENV"
+              echo "source=$TESTED_SHA" >> "$GITHUB_OUTPUT"
               break
             fi
             if [ "$attempt" = "100" ]; then
@@ -75,7 +80,7 @@ jobs:
             sleep 12
           done
       - name: Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
@@ -85,11 +90,35 @@ jobs:
           test -n "$SDKMANAGER"
           "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
       - name: Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.9"
       - name: Unit tests and APK build
         run: gradle --no-daemon -p android :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-unsigned-for-signing
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-android:
+    needs: release-android
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions: {}
+    env:
+      ANDROID_VERSION: ${{ needs.release-android.outputs.version }}
+    steps:
+      - name: Prepare Android SDK
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-unsigned-for-signing
+          path: android/app/build/outputs/apk/release
       - name: Sign with a permanent private Android release key
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -107,6 +136,7 @@ jobs:
             echo "::error::La clé Android Debug est interdite pour une Release."
             exit 1
           fi
+          umask 077
           KEYSTORE="$RUNNER_TEMP/all-download-release.p12"
           ALIGNED="$RUNNER_TEMP/all-download-aligned.apk"
           trap 'rm -f "$KEYSTORE" "$ALIGNED"' EXIT
@@ -142,6 +172,37 @@ jobs:
           fi
           cp "$SRC" "$DEST"
           sha256sum "$DEST" | tee "${DEST}.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-signed-release
+          path: All-Download-Android-*.apk*
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-android:
+    needs: [release-android, sign-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    env:
+      ANDROID_VERSION: ${{ needs.release-android.outputs.version }}
+      ANDROID_VERIFIED_SHA: ${{ needs.release-android.outputs.source }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare Android SDK
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" -type f | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-signed-release
+      - name: Verify certificate, package and version before publication
+        run: python3 .github/scripts/audit_release_assets.py android . --tag "android-v$ANDROID_VERSION"
       - name: Write release notes
         run: |
           cat > android-release-notes.md <<'EOF'
@@ -180,7 +241,7 @@ jobs:
           set -euo pipefail
           TAG="android-v${ANDROID_VERSION}"
           APK="All-Download-Android-${ANDROID_VERSION}.apk"
-          LATEST="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/${{ github.ref_name }}" --jq '.object.sha')"
+          LATEST="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq '.object.sha')"
           if [ "$LATEST" != "$GITHUB_SHA" ]; then
             echo "Publication refusée : la branche Android a changé."
             exit 1

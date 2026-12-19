@@ -6,7 +6,6 @@ on:
     paths:
       - "linux/**"
       - "yt_app.py"
-      - ".github/workflows/build-linux.yml"
   pull_request:
     paths:
       - "linux/**"
@@ -15,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: all-download-linux-${{ github.ref }}
@@ -28,9 +27,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout All-Download
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Native libraries for Qt WebEngine and Xvfb
@@ -46,18 +47,31 @@ jobs:
           python -m compileall -q linux
           python linux/extract_ui.py --output linux/ui.html
           python -m unittest discover -s linux/tests -p 'test_*.py' -v
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.x
       - name: Bundle official Linux yt-dlp and FFmpeg executables
+        env:
+          READ_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p stage/All-Download/Donnees/bin "$RUNNER_TEMP/ffmpeg"
-          curl -fL --retry 3 --connect-timeout 20 -o stage/All-Download/Donnees/bin/yt-dlp \
-            https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux
-          curl -fL --retry 3 --connect-timeout 20 -o "$RUNNER_TEMP/ffmpeg.tar.xz" \
-            https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          fetch_verified() {
+            local repo="$1" endpoint="$2" asset="$3" dest="$4" metadata tag digest
+            metadata="$(GH_TOKEN="$READ_TOKEN" gh api "repos/yt-dlp/$repo/releases/$endpoint")"
+            tag="$(jq -er '.tag_name' <<< "$metadata")"
+            [[ "$tag" =~ ^[A-Za-z0-9._-]+$ ]]
+            digest="$(jq -er --arg file "$asset" '.assets[] | select(.name==$file and .state=="uploaded") | .digest' <<< "$metadata")"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            curl -fsSL --proto '=https' --retry 3 --connect-timeout 20 -o "$dest" \
+              "https://github.com/yt-dlp/$repo/releases/download/$tag/$asset"
+            printf '%s  %s\n' "${digest#sha256:}" "$dest" | sha256sum --check -
+            echo "$repo $tag $asset $digest" >> "$GITHUB_STEP_SUMMARY"
+          }
+          fetch_verified yt-dlp latest yt-dlp_linux stage/All-Download/Donnees/bin/yt-dlp
+          fetch_verified FFmpeg-Builds tags/latest ffmpeg-master-latest-linux64-gpl.tar.xz "$RUNNER_TEMP/ffmpeg.tar.xz"
+          unset READ_TOKEN
           tar -xf "$RUNNER_TEMP/ffmpeg.tar.xz" -C "$RUNNER_TEMP/ffmpeg"
           FFMPEG="$(find "$RUNNER_TEMP/ffmpeg" -type f -name ffmpeg | head -n 1)"
           FFPROBE="$(find "$RUNNER_TEMP/ffmpeg" -type f -name ffprobe | head -n 1)"
@@ -138,7 +152,7 @@ jobs:
           tar -tJf All-Download-Linux-x86_64.tar.xz | grep -Fx 'All-Download/All-Download-Linux'
           tar -tJf All-Download-Linux-x86_64.tar.xz | grep -Fx 'All-Download/logo.jpg'
       - name: Upload verified Linux beta archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: All-Download-Linux-x86_64
           path: |
@@ -154,7 +168,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Download the tested Linux package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: All-Download-Linux-x86_64
       - name: Install graphical runtime dependencies
@@ -187,13 +201,15 @@ jobs:
       contents: write
     steps:
       - name: Read the release version from the source revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Download validated Linux archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: All-Download-Linux-x86_64
+      - name: Verify both archives before publication
+        run: python3 .github/scripts/audit_release_assets.py linux .
       - name: Publish separate Linux stable Release
         env:
           GH_TOKEN: ${{ github.token }}
