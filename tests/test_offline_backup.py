@@ -1,10 +1,12 @@
 """Offline backup integrity / restore / no-overwrite regressions."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 from scripts.offline_backup import BackupError, make_backup, restore_backup, verify_backup
 
@@ -74,6 +76,76 @@ class OfflineRecoveryTests(unittest.TestCase):
             archive.writestr("user-data/Donnees/../../other", b"evil")
         with self.assertRaises(BackupError):
             verify_backup(tampered)
+
+    def test_spaces_accents_branch_tag_and_remote_ref_round_trip(self):
+        for args in (["branch", "stable"], ["tag", "v1"],
+                     ["update-ref", "refs/remotes/saved/test", "HEAD"]):
+            subprocess.run(["git", "-C", str(self.repo), *args], check=True)
+        archive = self.root / "Ma sauvegarde été.zip"
+        make_backup(self.repo, archive)
+        restored = self.root / "copie restaurée"
+        restore_backup(archive, restored)
+        def refs(folder):
+            return subprocess.check_output(["git", "-C", str(folder), "show-ref", "--head"])
+        self.assertEqual(refs(self.repo), refs(restored))
+        self.assertEqual(b"", subprocess.check_output(["git", "-C", str(restored), "remote"]))
+
+    def test_incomplete_history_is_rejected_before_publication(self):
+        shallow = self.root / "shallow"
+        subprocess.run(["git", "clone", "--quiet", "--depth=1", self.repo.as_uri(),
+                        str(shallow)], check=True)
+        with self.assertRaisesRegex(BackupError, "unshallow"):
+            make_backup(shallow, self.backup)
+        self.assertFalse(self.backup.exists())
+
+    def test_tools_keep_execute_permission_and_webview_profiles_stay_out(self):
+        portable = self.root / "portable"
+        tools = portable / "Donnees" / "bin"
+        tools.mkdir(parents=True)
+        program = tools / "ffmpeg"
+        program.write_bytes(b"test tool")
+        program.chmod(0o755)
+        for profile in ("webview", "webview-classique", "webview-recuperation",
+                        "webview-classique-recuperation"):
+            folder = portable / "Donnees" / profile
+            folder.mkdir()
+            (folder / "test.dat").write_bytes(b"cache")
+        make_backup(self.repo, self.backup, portable, True)
+        self.assertEqual(2, len(verify_backup(self.backup)["files"]))
+        restored = self.root / "restored"
+        restore_backup(self.backup, restored)
+        tool = restored / "Donnees" / "bin" / "ffmpeg"
+        self.assertEqual(b"test tool", tool.read_bytes())
+        if os.name == "posix":
+            self.assertTrue(tool.stat().st_mode & 0o100)
+
+    def test_failed_restore_does_not_leave_partial_destination(self):
+        data = self.root / "portable"
+        (data / "AUDIOS").mkdir(parents=True)
+        (data / "AUDIOS" / "music.mp3").write_bytes(b"music")
+        make_backup(self.repo, self.backup, data, True)
+        restored = self.root / "restored"
+        original = shutil.copyfileobj
+
+        def copy_until_full(src, dst, length):
+            if src.name.endswith(".bundle"):
+                return original(src, dst, length)
+            raise OSError("disk full")
+
+        with mock.patch("scripts.offline_backup.shutil.copyfileobj", side_effect=copy_until_full):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                restore_backup(self.backup, restored)
+        self.assertFalse(restored.exists())
+        restore_backup(self.backup, restored)
+        self.assertEqual(b"music", (restored / "AUDIOS" / "music.mp3").read_bytes())
+
+    def test_limits_apply_before_the_zip_is_published(self):
+        for limit in ("MAX_FILES", "MAX_MANIFEST"):
+            with self.subTest(limit=limit), mock.patch("scripts.offline_backup." + limit, 0):
+                with self.assertRaises(BackupError):
+                    make_backup(self.repo, self.backup)
+                self.assertFalse(self.backup.exists())
+                self.assertFalse(Path(str(self.backup) + ".sha256").exists())
 
     def test_private_data_opt_in_required(self):
         root = self.root / "portable"

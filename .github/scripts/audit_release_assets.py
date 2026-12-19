@@ -137,56 +137,59 @@ def check_android(folder: Path, tag: str) -> None:
     print("  Android APK verified: checksum, v2 signing, stable certificate, package, version, ABIs")
 
 
+def linux_manifest(archive: Path) -> dict:
+    """Compare uncompressed files in one sequential pass per archive."""
+    tools = ROOT + "/Donnees/bin/"
+    executables = {ROOT + "/All-Download-Linux", tools + "yt-dlp", tools + "ffmpeg",
+                   tools + "ffprobe", tools + "deno"}
+    required = executables | {ROOT + "/logo.jpg"}
+    manifest = {}
+    with tarfile.open(archive, mode="r|*") as tf:
+        for member in tf:
+            name = member.name
+            require(name not in manifest, f"Duplicate TAR path: {name}")
+            require(safe_name(name) and posixpath.normpath(name) == name and
+                    (name == ROOT or name.startswith(ROOT + "/")),
+                    f"Unsafe Linux TAR path: {name}")
+            require(member.isfile() or member.isdir() or member.issym() or member.islnk(),
+                    f"Unsupported TAR entry: {name}")
+            if member.issym() or member.islnk():
+                base = posixpath.dirname(name) if member.issym() else ""
+                target = posixpath.normpath(posixpath.join(base, member.linkname))
+                require(target.startswith(ROOT + "/"), f"Link escapes portable folder: {name}")
+            if name in required:
+                require(member.isfile(), f"Not a regular Linux file: {name}")
+            digest = None
+            if member.isfile():
+                require(not name.startswith(ROOT + "/Donnees/") or name.startswith(tools),
+                        f"Runtime file accidentally packaged: {name}")
+                with tf.extractfile(member) as stream:
+                    header = stream.read(4)
+                    if name in executables:
+                        require(member.mode & 0o111, f"Linux executable missing execute bit: {name}")
+                        require(header == b"\x7fELF", f"Non-Linux executable included: {name}")
+                    sha = hashlib.sha256(header)
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        sha.update(chunk)
+                    digest = sha.digest()
+            manifest[name] = (member.size, member.type, member.mode, member.linkname, digest)
+    missing = required.difference(manifest)
+    require(not missing, f"Missing Linux files: {sorted(missing)}")
+    return manifest
+
+
 def check_linux(folder: Path) -> None:
     manifests = []
     for extension in ("tar.gz", "tar.xz"):
         archive = folder / f"All-Download-Linux-x86_64.{extension}"
         verify_checksum(archive)
-        with tarfile.open(archive, mode="r:*") as tf:
-            members = tf.getmembers()
-            names = {x.name for x in members}
-            require(len(names) == len(members), f"Duplicate TAR paths in {archive.name}")
-            # Python normalizes the tar root "All-Download/" to "All-Download".
-            require(all(safe_name(x.name) and
-                        (x.name == ROOT or x.name.startswith(ROOT + "/"))
-                        for x in members),
-                    f"Unsafe Linux TAR paths: {archive.name}")
-            for m in members:
-                if m.issym():
-                    target = posixpath.normpath(posixpath.join(posixpath.dirname(m.name),
-                                                               m.linkname))
-                    require(target.startswith(ROOT + "/"),
-                            f"Symlink escapes portable folder: {m.name}")
-                if m.islnk():
-                    require(posixpath.normpath(m.linkname).startswith(ROOT + "/"),
-                            f"Hardlink escapes portable folder: {m.name}")
-            required = (
-                "All-Download/All-Download-Linux", "All-Download/logo.jpg",
-                "All-Download/Donnees/bin/yt-dlp",
-                "All-Download/Donnees/bin/ffmpeg",
-                "All-Download/Donnees/bin/ffprobe",
-            )
-            for path in required:
-                require(path in names, f"Missing Linux file: {path}")
-            for executable in required[0], required[2], required[3], required[4]:
-                member = tf.getmember(executable)
-                require(member.isfile() and member.mode & 0o111,
-                        f"Linux executable missing execute bit: {executable}")
-                stream = tf.extractfile(member)
-                require(stream is not None and stream.read(4) == b"\x7fELF",
-                        f"Non-Linux executable included: {executable}")
-            runtime_files = sorted(
-                m.name for m in members
-                if m.isfile() and m.name.startswith("All-Download/Donnees/")
-                and not m.name.startswith("All-Download/Donnees/bin/")
-            )
-            require(not runtime_files,
-                    "Runtime files accidentally packaged: " + repr(runtime_files[:15]))
-            manifests.append({m.name: (m.size, m.type, m.linkname) for m in members})
-            print(f"  Linux {extension} verified: {len(members)} paths, portable layout, ELF binaries")
-    require(manifests[0] == manifests[1],
-            "Linux .tar.gz and .tar.xz do not contain identical application files")
-    print("  Linux portable archives have identical manifests")
+        manifests.append(linux_manifest(archive))
+        print(f"  Linux {extension} verified: {len(manifests[-1])} paths, portable layout, ELF binaries")
+    first, second = manifests
+    differences = sorted(name for name in first.keys() | second.keys()
+                         if first.get(name) != second.get(name))
+    require(not differences, f"Linux archives differ: {differences[:10]}")
+    print("  Linux portable archives have identical file contents, modes and links")
 
 
 def main() -> None:
