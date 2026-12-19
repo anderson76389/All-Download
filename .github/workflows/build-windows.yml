@@ -42,7 +42,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -51,10 +51,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Recuperer les sources
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Installer Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
 
@@ -585,6 +587,50 @@ jobs:
             Write-Output "$filename : $hash"
           }
 
+      - name: Conserver la distribution Portable comme artefact Actions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: All-Download-Portable-Windows
+          path: release-archives/All-Download-Portable-Windows.zip
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Conserver le ZIP d'installation Classique comme artefact Actions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: All-Download-Classique-Windows
+          path: release-archives/All-Download-Classique-Windows.zip
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Transmettre les deux ZIP et leurs empreintes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-release-files
+          path: release-archives/All-Download-*-Windows.zip*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-windows:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-release-files
+          path: release-archives
+      - name: Vérifier les deux éditions avant publication
+        run: python .github/scripts/audit_release_assets.py windows release-archives
       - name: Publier la Release Windows et les liens permanents du README
         shell: pwsh
         env:
@@ -627,19 +673,3 @@ jobs:
           }
           Write-Output "ZIP Portable permanent : https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/All-Download-Portable-Windows.zip"
           Write-Output "ZIP Classique permanent : https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/All-Download-Classique-Windows.zip"
-
-      - name: Conserver la distribution Portable comme artefact Actions
-        uses: actions/upload-artifact@v7
-        with:
-          name: All-Download-Portable-Windows
-          path: release-archives/All-Download-Portable-Windows.zip
-          include-hidden-files: true
-          if-no-files-found: error
-
-      - name: Conserver le ZIP d'installation Classique comme artefact Actions
-        uses: actions/upload-artifact@v7
-        with:
-          name: All-Download-Classique-Windows
-          path: release-archives/All-Download-Classique-Windows.zip
-          include-hidden-files: true
-          if-no-files-found: error

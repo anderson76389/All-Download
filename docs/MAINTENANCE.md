@@ -183,3 +183,40 @@ certifié. La présence d'une empreinte SHA-256 ne prouve pas, seule, l'identit�
 d'un éditeur Windows ; la signature de code Windows nécessiterait un certificat
 approprié. Aucun rapport automatisé ne peut certifier zéro fuite de mémoire
 ou de batterie sur tous les matériels.
+
+## Revue des protections de publication du 19 décembre 2026
+
+Les trois chaînes de publication utilisent des révisions précises des actions
+GitHub. Pour mettre à jour une action, vérifier la révision dans le dépôt
+d’origine, remplacer son identifiant complet et faire valider la modification
+par les tests de la PR. Le commentaire de version sert de repère.
+
+| Étape | Contrôle appliqué |
+|---|---|
+| Compilation | Lecture seule sur le dépôt. Git ne conserve pas les identifiants du checkout. |
+| Windows | Un second environnement vérifie les empreintes des ZIP, les exécutables x64 et l’installateur avant de publier depuis main. |
+| Android | Le travail de signature reçoit uniquement l’APK à signer et les outils du SDK. Il n’exécute ni checkout ni Gradle. Seule l’étape de signature reçoit les quatre secrets. |
+| Linux | Le téléchargement de yt-dlp et FFmpeg exige les empreintes SHA-256 des fichiers GitHub avant utilisation. Le résumé indique les versions et empreintes. |
+| Publication | Seul le travail de publication de chaque chaîne peut écrire dans le dépôt. Il contrôle les fichiers avant la création de la Release. L’audit indépendant les revérifie après publication. |
+
+Les fichiers intermédiaires de transfert Windows et Android sont conservés
+un jour dans Actions. L’APK intermédiaire non signé sert uniquement à la
+signature. Installer les fichiers provenant des [Releases officielles](https://github.com/anderson76389/All-Download/releases).
+Les changements limités au fichier de publication Android ou Linux ne lancent
+plus de publication lors de la fusion. Le déclenchement manuel reste disponible.
+
+### Limites et suivi
+
+- Les ZIP Windows et les archives Linux disposent d’empreintes. Une signature
+  d’éditeur indépendante pour ces deux éditions reste à mettre en place avec
+  l’identité de l’éditeur. Les empreintes téléchargées depuis la même source
+  ne prouvent pas à elles seules cette identité.
+- Android contrôle le certificat de publication, le nom du paquet, la version
+  et la signature v2. Le manifeste désactive la sauvegarde automatique et le
+  trafic en clair pour les composants Android qui respectent ce réglage.
+  Le service de téléchargement et le fournisseur de fichiers ne sont pas exportés.
+- Au moment de la revue, GitHub indiquait que la branche main était sans
+  protection. Le suivi [#60](https://github.com/anderson76389/All-Download/issues/60)
+  décrit les règles de branche souhaitées, les essais physiques et la copie
+  hors ligne à conserver. Les tests de publication ne certifient ni les appareils
+  réels ni les services Internet tiers.
